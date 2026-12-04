@@ -30,6 +30,7 @@ class EditionSnapshot:
     pages: tuple[str, ...]
     paper: PaperSpec
     folds: tuple[FoldPages, ...]
+    shift_mode: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -38,6 +39,7 @@ class EditionSnapshot:
             'pages': list(self.pages),
             'paper': self.paper.as_dict(),
             'folds': [encode_fold_pages(fold) for fold in self.folds],
+            'shift_mode': self.shift_mode,
         }
 
 
@@ -48,14 +50,15 @@ def init_edition_snapshots(db: sqlite3.Connection) -> None:
     )''')
 
 
-def insert_snapshot(db, draft, pages, paper, folds) -> EditionSnapshot:
+def insert_snapshot(db, draft, pages, paper, folds, shift_mode: bool = False) -> EditionSnapshot:
     snapshot = json.dumps({
         'pages': list(pages),
         'paper': paper.as_dict(),
         'folds': [encode_fold_pages(fold) for fold in folds],
+        'shift_mode': bool(shift_mode),
     })
     cursor = db.execute('INSERT INTO editions(draft, snapshot) VALUES (?, ?)', (draft, snapshot))
-    return EditionSnapshot(cursor.lastrowid, draft, pages, paper, folds)
+    return EditionSnapshot(cursor.lastrowid, draft, pages, paper, folds, bool(shift_mode))
 
 
 def fetch_snapshot(db: sqlite3.Connection, edition: int) -> EditionSnapshot | None:
@@ -67,4 +70,5 @@ def fetch_snapshot(db: sqlite3.Connection, edition: int) -> EditionSnapshot | No
     return EditionSnapshot(
         edition, draft, tuple(data['pages']), parse_paper_spec(data['paper']),
         tuple(decode_fold_pages(fold) for fold in data['folds']),
+        bool(data.get('shift_mode', False)),
     )

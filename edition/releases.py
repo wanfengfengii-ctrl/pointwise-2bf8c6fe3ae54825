@@ -2,10 +2,10 @@ from edition.drafts import read_draft
 from edition.snapshots import EditionSnapshot, fetch_snapshot, insert_snapshot
 
 
-def publish_edition(db, draft: int) -> EditionSnapshot:
+def publish_edition(db, draft: int, shift_mode: bool = False) -> EditionSnapshot:
     proof = read_draft(db, draft)
     with db:
-        return insert_snapshot(db, proof.draft, proof.pages, proof.paper, proof.folds)
+        return insert_snapshot(db, proof.draft, proof.pages, proof.paper, proof.folds, shift_mode)
 
 
 def read_edition(db, edition: int) -> EditionSnapshot:

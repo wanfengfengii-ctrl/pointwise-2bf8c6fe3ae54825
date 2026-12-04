@@ -5,13 +5,15 @@ from back.history import init_back_history, list_order_impressions, read_impress
 from back.intake import init_back_orders, parse_back_order
 from back.printing import BackPrintConflict, print_back
 from back.receipts import init_back_receipts
+from shiftcut.station import (StationShiftCutConflict, init_station_shift_cuts,
+                              record_station_shift_cut)
 from tray.desk_http import (JsonRequestHandler, PeerUnavailable, PrintHTTPServer,
                            get_peer_json, open_database, path_number)
 from tray.orders import TrayOrder
 
 
 class StationRequestHandler(JsonRequestHandler):
-    conflict_errors = (BackPrintConflict,)
+    conflict_errors = (BackPrintConflict, StationShiftCutConflict)
 
     def _fetch_order(self, order: int) -> TrayOrder:
         data = get_peer_json(self.server.peer, f'/orders/{order}')
@@ -24,6 +26,8 @@ class StationRequestHandler(JsonRequestHandler):
         match method, parts:
             case 'POST', ['back']:
                 return print_back(db, parse_back_order(data), self._fetch_order).as_dict()
+            case 'POST', ['shift-cuts']:
+                return record_station_shift_cut(db, data)
             case 'GET', ['impressions', sequence]:
                 return read_impression(db, path_number(sequence)).as_dict()
             case 'GET', ['orders', order, 'impressions']:
@@ -48,6 +52,7 @@ def initialize_station(database) -> None:
         init_back_orders(db)
         init_back_history(db)
         init_back_receipts(db)
+        init_station_shift_cuts(db)
 
 
 def serve_station(database, desk: str, host='127.0.0.1', port=8767) -> PrintHTTPServer:

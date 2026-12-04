@@ -105,8 +105,9 @@ class PressLine:
     def count(self, role, table):
         tables = {
             'desk': {'drafts', 'editions', 'front_sheets', 'front_receipts', 'loaded_slots',
-                     'tray_orders', 'book_receipts'},
-            'station': {'back_orders', 'back_impressions', 'back_receipts'},
+                     'tray_orders', 'book_receipts', 'shift_cuts'},
+            'station': {'back_orders', 'back_impressions', 'back_receipts',
+                        'station_shift_cuts'},
         }
         if table not in tables[role]:
             raise ValueError('unknown test ledger')

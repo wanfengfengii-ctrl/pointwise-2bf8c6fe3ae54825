@@ -5,7 +5,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from acceptance.evidence import EvidenceUnavailable
 from acceptance.readback import read_book_receipt
@@ -19,6 +19,8 @@ from front.orders import parse_front_order
 from front.printing import FrontPrintConflict, print_front
 from front.receipts import init_front_receipts
 from front.sheets import init_front_sheets, read_front_sheet
+from shiftcut.cuts import (ShiftCutConflict, ShiftCutPending, create_shift_cut,
+                           init_shift_cuts, read_shift_cut)
 from tray.loading import TrayLoadConflict, init_trays, load_slot
 from tray.lookup import read_dispatched_order, read_dispatched_tray
 from tray.orders import TrayDispatchConflict, dispatch_tray, init_tray_orders
@@ -52,6 +54,27 @@ def get_peer_json(base: str, path: str) -> dict:
         raise PeerUnavailable('peer URL is unavailable')
     try:
         with urlopen(base.rstrip('/') + path, timeout=2.0) as response:
+            data = json.load(response)
+    except HTTPError as error:
+        error.close()
+        if error.code == 404:
+            raise LookupError('peer has no matching record') from error
+        raise PeerUnavailable(f'peer returned HTTP {error.code}') from error
+    except (URLError, OSError, ValueError, UnicodeError) as error:
+        raise PeerUnavailable('peer response is unavailable') from error
+    if not isinstance(data, dict):
+        raise PeerUnavailable('peer did not return a JSON object')
+    return data
+
+
+def post_peer_json(base: str, path: str, payload: dict) -> dict:
+    if not base:
+        raise PeerUnavailable('peer URL is unavailable')
+    body = json.dumps(payload).encode('utf-8')
+    request = Request(base.rstrip('/') + path, data=body,
+                      headers={'Content-Type': 'application/json'}, method='POST')
+    try:
+        with urlopen(request, timeout=2.0) as response:
             data = json.load(response)
     except HTTPError as error:
         error.close()
@@ -116,6 +139,8 @@ class JsonRequestHandler(BaseHTTPRequestHandler):
             data = self._body() if self.command == 'POST' else {}
             with closing(open_database(self.server.database)) as db:
                 result = self.route(db, self.command, parts, query, data)
+        except ShiftCutPending as error:
+            self._reply(202, error.payload)
         except FinishConflict as error:
             self._reply(409, {'error': str(error), 'missing': list(error.check.missing),
                               'conflicts': list(error.check.conflicts)})
@@ -140,7 +165,7 @@ class JsonRequestHandler(BaseHTTPRequestHandler):
 
 
 class DeskRequestHandler(JsonRequestHandler):
-    conflict_errors = (FrontPrintConflict, TrayLoadConflict, TrayDispatchConflict)
+    conflict_errors = (FrontPrintConflict, TrayLoadConflict, TrayDispatchConflict, ShiftCutConflict)
 
     def _fetch_impressions(self, orders: tuple[int, ...]) -> tuple[BackImpression, ...]:
         query = urlencode({'order': orders}, doseq=True)
@@ -150,6 +175,18 @@ class DeskRequestHandler(JsonRequestHandler):
         except (LookupError, PeerUnavailable, TypeError, ValueError) as error:
             raise EvidenceUnavailable('could not obtain station impression evidence') from error
 
+    def _record_station_cut(self, edition: int, request: str) -> dict:
+        data = post_peer_json(self.server.peer, '/shift-cuts',
+                              {'edition': edition, 'request': request})
+        try:
+            through = data['through_sequence']
+            if (type(through) is not int or through < 0
+                    or data.get('edition') != edition or data.get('request') != request):
+                raise ValueError('station cut record is inconsistent')
+        except (KeyError, TypeError, ValueError) as error:
+            raise PeerUnavailable('station cut record could not be decoded') from error
+        return data
+
     def route(self, db, method, parts, query, data) -> dict:
         match method, parts:
             case 'POST', ['drafts']:
@@ -157,7 +194,10 @@ class DeskRequestHandler(JsonRequestHandler):
             case 'GET', ['drafts', draft]:
                 return read_draft(db, path_number(draft)).as_dict()
             case 'POST', ['editions']:
-                return publish_edition(db, number(data.get('draft'), 'draft')).as_dict()
+                shift_mode = data.get('shift_mode', False)
+                if type(shift_mode) is not bool:
+                    raise ValueError('shift_mode must be a boolean')
+                return publish_edition(db, number(data.get('draft'), 'draft'), shift_mode).as_dict()
             case 'GET', ['editions', edition]:
                 return read_edition(db, path_number(edition)).as_dict()
             case 'POST', ['front']:
@@ -182,6 +222,15 @@ class DeskRequestHandler(JsonRequestHandler):
                 return finish_book(db, edition, tuple(dict.fromkeys(trays)), self._fetch_impressions).as_dict()
             case 'GET', ['books', book]:
                 return read_book_receipt(db, path_number(book)).as_dict()
+            case 'POST', ['shift-cuts']:
+                try:
+                    return create_shift_cut(db, data, self._record_station_cut, self._fetch_impressions)
+                except (PeerUnavailable, EvidenceUnavailable) as error:
+                    raise ShiftCutPending(
+                        {'edition': data.get('edition'), 'request': data.get('request')}
+                    ) from error
+            case 'GET', ['shift-cuts', request]:
+                return read_shift_cut(db, request)
             case _:
                 raise LookupError('unknown desk route')
 
@@ -196,6 +245,7 @@ def initialize_desk(database) -> None:
         init_trays(db)
         init_tray_orders(db)
         init_book_receipts(db)
+        init_shift_cuts(db)
 
 
 def serve_desk(database, station: str, host='127.0.0.1', port=8766) -> PrintHTTPServer:
